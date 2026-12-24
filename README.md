@@ -28,7 +28,7 @@ $container->has('unknown');         // false
 ```
 
 `set()` with `null` removes the entry. Setting an identifier again replaces its definition and
-forgets the instance built from the previous one.
+forgets the instance built from the previous one. An entry defined by the name of a class has none of its own: set that class again to replace its shared instance.
 
 ### What gets built, what is returned as is
 
@@ -36,10 +36,10 @@ forgets the instance built from the previous one.
 |---|---|
 | `Closure` | called, result returned |
 | array callable (`[$object, 'method']`, `[Foo::class, 'create']`) | called, result returned |
-| name of an existing class | instantiated (see autowiring) |
+| name of an existing class | what `get()` returns for that class: its own definition when it has one, autowired otherwise, and the same shared instance |
 | anything else | returned as is |
 
-A string is only ever treated as a class name: a value such as `'date'` or `'Foo::bar'` is
+A string is only ever treated as a class name, in its exact case (`'error'` is a value, not the class `Error`): a value such as `'date'` or `'Foo::bar'` is
 never called, even though PHP considers it callable. Likewise, an object is always returned
 as is, even when it is invokable. Wrap it in a closure if you need it to act as a factory.
 
@@ -74,6 +74,9 @@ and `get()` throws a `NotFoundException` asking to define the implementation to 
 $container->set(LoggerInterface::class, FileLogger::class);
 ```
 
+`FileLogger` may itself be defined, with a factory for instance: both identifiers then give the
+same instance. For a class or an interface, the string may also be the identifier of another
+entry; anything else throws a `ContainerException`.
 The container itself is available under `Psr\Container\ContainerInterface` (and its own class
 name), unless you define that identifier yourself. `isDefined($id)` tells whether an
 identifier was defined with `set()` (or designates the container), as opposed to a class which
@@ -123,7 +126,7 @@ $container->set(
 $container->set(Report::class, fn (Mailer $mailer, Clock $clock) => new Report($mailer, $clock->now()));
 ```
 
-As in most PHP containers, an untyped first parameter receives the container too:
+As in most PHP containers, an untyped first parameter without default value receives the container too:
 `fn ($c) => new Mailer($c->get(LoggerInterface::class), 5)`.
 
 When a dependency cannot be built, the message of the `ContainerException` keeps the chain of
@@ -137,8 +140,8 @@ the entries being built (`Unable to resolve the dependency 'B' of the class 'A':
 | Entry that cannot be built: unresolvable parameter, missing dependency, class not instantiable, circular dependency | `G\Container\Exception\ContainerException` (`Psr\Container\ContainerExceptionInterface`) |
 
 As required by PSR-11, a missing *dependency* of an existing entry is reported as a
-`ContainerException`, not as a `NotFoundException`. Exceptions thrown by your own factories
-and constructors are not wrapped.
+`ContainerException`, not as a `NotFoundException`. Other exceptions thrown by your own
+factories and constructors are not wrapped.
 
 ### Custom resolver
 
