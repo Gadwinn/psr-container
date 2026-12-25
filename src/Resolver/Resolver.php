@@ -24,7 +24,7 @@ use ReflectionParameter;
  *  - a class name is instantiated, its constructor dependencies being read from the container.
  *
  * Anything else is a plain value and is not resolvable. In particular, a string is only
- * resolvable when it is a class name (never because it is a function name such as "date"),
+ * resolvable when it is a class name, in its exact case (never because it is a function name such as "date"),
  * and an object other than a Closure is always a value, even when it is invokable.
  */
 class Resolver implements ResolverInterface
@@ -73,7 +73,15 @@ class Resolver implements ResolverInterface
         }
 
         if (is_string($entry)) {
-            return class_exists($entry);
+            if (!class_exists($entry)) {
+                return false;
+            }
+
+            // Exact name (or alias) only: 'error' is a value, not the class Error
+            $name = (new ReflectionClass($entry))->getName();
+            $entry = ltrim($entry, '\\');
+
+            return $name === $entry || strcasecmp($name, $entry) !== 0;
         }
 
         return is_array($entry) && is_callable($entry);
@@ -96,7 +104,7 @@ class Resolver implements ResolverInterface
         // Usual convention of the PHP containers: fn ($c) => ... receives the container
         $first = $reflection->getParameters()[0] ?? null;
         if (
-            $first !== null && !$first->hasType() && !$first->isVariadic()
+            $first !== null && !$first->hasType() && !$first->isVariadic() && !$first->isDefaultValueAvailable()
             && !array_key_exists(0, $parameters) && !array_key_exists($first->getName(), $parameters)
         ) {
             $parameters[0] = $this->container;
