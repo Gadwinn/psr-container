@@ -96,7 +96,7 @@ final class ContainerTest extends TestCase
         $this->assertTrue($container->isResolved(Car::class), 'autowired and shared');
         $this->assertFalse($container->isResolved('factory'), 'a factory is never shared');
 
-        $container->set('engine', Engine::class);
+        $container->set(Engine::class, fn (): Engine => new Engine());
         $this->assertFalse($container->isResolved('engine'), 'redefining forgets the instance');
     }
 
@@ -394,5 +394,160 @@ final class ContainerTest extends TestCase
 
         $this->assertSame('resolved', $container->get('id'));
         $this->assertSame('resolved', $container->get('id'));
+    }
+
+    public function testAnEntryDefinedByAClassNameUsesTheDefinitionAndTheInstanceOfThatClass(): void
+    {
+        $container = new Container();
+        $container->set(Car::class, fn (Engine $engine): Car => new Car($engine, 'blue'));
+        $container->set('car', Car::class);
+        $container->set(EngineInterface::class, Engine::class);
+
+        $this->assertSame('blue', $container->get('car')->color);
+        $this->assertSame($container->get(Car::class), $container->get('car'));
+        $this->assertTrue($container->isResolved('car'));
+
+        $this->assertSame($container->get(EngineInterface::class), $container->get(Engine::class));
+        $this->assertTrue($container->isResolved(Engine::class));
+
+        $container->set(Car::class, new Car(new Engine(), 'green'));
+        $this->assertSame('green', $container->get('car')->color, 'never a stale instance');
+    }
+
+    public function testAFactoryEntryDefinedByAClassNameBuildsFromTheDefinitionOfThatClass(): void
+    {
+        $container = new Container();
+        $container->set(Car::class, fn (Engine $engine): Car => new Car($engine, 'blue'));
+        $container->set('car', Car::class)->isFactory();
+
+        $this->assertSame('blue', $container->get('car')->color);
+        $this->assertNotSame($container->get('car'), $container->get('car'));
+        $this->assertSame($container->get(Car::class), $container->get(Car::class));
+    }
+
+    public function testAnInterfaceCanReferToAnotherEntryByItsIdentifier(): void
+    {
+        $engine = new Engine();
+        $container = (new Container())->set('engine.main', $engine)->set(EngineInterface::class, 'engine.main');
+
+        $this->assertSame($engine, $container->get(EngineInterface::class));
+    }
+
+    public function testAMisspelledImplementationIsReported(): void
+    {
+        $container = (new Container())->set(EngineInterface::class, 'G\Container\Tests\Fixtures\Engin');
+
+        $this->expectException(ContainerException::class);
+        $this->expectExceptionMessage('neither a class nor an entry');
+
+        $container->get(EngineInterface::class);
+    }
+
+    public function testEntriesReferringToEachOtherAreDetected(): void
+    {
+        $container = (new Container())
+            ->set(EngineInterface::class, AbstractService::class)
+            ->set(AbstractService::class, EngineInterface::class);
+
+        $this->assertFalse($container->isResolved(EngineInterface::class));
+        $this->expectException(ContainerException::class);
+        $this->expectExceptionMessage('Circular dependency');
+
+        $container->get(EngineInterface::class);
+    }
+
+    public function testAValueThatOnlyLooksLikeAClassNameIsReturned(): void
+    {
+        $container = (new Container())->set('log.channel', 'error');
+
+        $this->assertSame('error', $container->get('log.channel'));
+    }
+
+    public function testEverySpellingOfAClassReachesTheSameEntry(): void
+    {
+        $container = (new Container())->set('\\' . Engine::class, fn (): Engine => new Engine());
+
+        $engine = $container->get(Engine::class);
+
+        $this->assertSame($engine, $container->get('\\' . Engine::class));
+        $this->assertSame($engine, $container->get(strtoupper(Engine::class)));
+        $this->assertTrue($container->isDefined('\\' . Engine::class));
+        $this->assertTrue($container->isResolved(strtolower(Engine::class)));
+        $this->assertSame($container->get(Car::class), $container->get('\\' . Car::class));
+    }
+
+    public function testAnAutowiredClassCanBeFlaggedAsAFactory(): void
+    {
+        $container = (new Container())->isFactory(Engine::class);
+
+        $this->assertNotSame($container->get(Engine::class), $container->get(Engine::class));
+    }
+
+    public function testAMissingEntryReadByAFactoryIsNotReportedAsNotFound(): void
+    {
+        $container = (new Container())->set('service', fn (Container $c): mixed => $c->get('missing'));
+
+        try {
+            $container->get('service');
+            $this->fail('An exception was expected');
+        } catch (ContainerExceptionInterface $e) {
+            $this->assertNotInstanceOf(NotFoundExceptionInterface::class, $e);
+            $this->assertStringContainsString("'missing'", $e->getMessage());
+        }
+    }
+
+    public function testAnUntypedOptionalParameterKeepsItsDefault(): void
+    {
+        $container = (new Container())->set('ttl', fn ($ttl = 30) => $ttl);
+
+        $this->assertSame(30, $container->get('ttl'));
+    }
+
+    public function testAnIdentifierThatDiffersFromAClassByItsCaseIsAPlainIdentifier(): void
+    {
+        $container = (new Container())->set('locale', 'fr_FR')->set('error', 'none');
+
+        $this->assertSame('fr_FR', $container->get('locale'));
+        $this->assertSame('none', $container->get('error'));
+        $this->assertFalse((new Container())->set(Engine::class, 'unknown')->isResolved(Engine::class));
+    }
+
+    public function testAClassAliasIsAClassName(): void
+    {
+        class_alias(Engine::class, 'G\Container\Tests\EngineAlias');
+        $container = (new Container())->set('engine', 'G\Container\Tests\EngineAlias');
+
+        $this->assertInstanceOf(Engine::class, $container->get('engine'));
+        $this->assertSame($container->get(Engine::class), $container->get('engine'));
+    }
+
+    public function testAClassDefinedByItsOwnNameInAnotherCase(): void
+    {
+        $container = (new Container())->set(Engine::class, strtolower(Engine::class));
+
+        $this->assertInstanceOf(Engine::class, $container->get(Engine::class));
+    }
+
+    public function testAFactoryEntryIsNewThroughSeveralReferences(): void
+    {
+        $container = (new Container())
+            ->set('direct', Engine::class)
+            ->set(\Countable::class, 'direct')
+            ->set('new', \Countable::class)->isFactory();
+        $container->set(\Iterator::class, \Countable::class)->isFactory();
+
+        $this->assertNotSame($container->get(\Iterator::class), $container->get(\Iterator::class));
+        $this->assertSame($container->get('direct'), $container->get(\Countable::class));
+        $container->set(\Traversable::class, \ArrayAccess::class)->isFactory();
+
+        $this->expectException(\Psr\Container\ContainerExceptionInterface::class);
+        $container->get(\Traversable::class);
+    }
+
+    public function testAFactoryReferenceToTheContainerIsTheContainer(): void
+    {
+        $container = (new Container())->set('container', Container::class)->isFactory();
+
+        $this->assertSame($container, $container->get('container'));
     }
 }
